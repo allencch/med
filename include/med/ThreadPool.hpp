@@ -8,15 +8,20 @@
 #include <condition_variable>
 #include <functional>
 #include <future>
+#include <memory>
+#include <stdexcept>
 
 inline size_t default_thread_count() {
-    return std::min(std::thread::hardware_concurrency(), 4u); // max to 4
+    size_t count = std::thread::hardware_concurrency();
+    return count == 0 ? 1 : count;
 }
 
 class ThreadPool {
 public:
     explicit ThreadPool(size_t threads = default_thread_count());
     ~ThreadPool();
+
+    size_t workerCount() const { return workers.size(); }
 
     template<class F, class... Args>
     auto enqueue(F&& f, Args&&... args) 

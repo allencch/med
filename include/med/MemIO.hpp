@@ -1,7 +1,9 @@
 #ifndef MED_MEM_IO_HPP
 #define MED_MEM_IO_HPP
 
+#include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <sys/types.h>
 #include "med/MedTypes.hpp"
 #include "med/SizedBytes.hpp"
@@ -28,9 +30,9 @@ private:
     int getFd();
     void closeFd();
 
-    pid_t pid_ = 0;
+    std::atomic<pid_t> pid_{0};
     int fd_ = -1;
-    mutable std::mutex mutex_;
+    mutable std::shared_mutex mutex_;
 };
 
 #endif

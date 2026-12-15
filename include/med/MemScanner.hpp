@@ -4,6 +4,7 @@
 #include <vector>
 #include <mutex>
 #include <atomic>
+#include <functional>
 #include "med/MedException.hpp"
 #include "med/MedTypes.hpp"
 #include "med/MemIO.hpp"
@@ -32,6 +33,7 @@ struct ScanParams {
 struct SnapshotBlock {
     Address address;
     SizedBytes data;
+    size_t length = 0; // Nominal size of this block (data may include boundary overlap)
 };
 
 class MemScanner {
@@ -62,7 +64,7 @@ private:
         std::atomic<bool>& scanning_;
     };
 
-    void scanMap(const AddressPair& map, const ScanParams& params, std::vector<ScanResult>& results, std::mutex& resultMutex);
+    void runParallel(size_t taskCount, const std::function<void(size_t)>& task);
     std::vector<ScanResult> filterSnapshot(const ScanParams& params);
 
     pid_t pid_;
