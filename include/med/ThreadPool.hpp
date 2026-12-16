@@ -10,13 +10,16 @@
 #include <future>
 
 inline size_t default_thread_count() {
-    return std::min(std::thread::hardware_concurrency(), 4u); // max to 4
+    size_t count = std::thread::hardware_concurrency();
+    return count > 0 ? count : 1;
 }
 
 class ThreadPool {
 public:
     explicit ThreadPool(size_t threads = default_thread_count());
     ~ThreadPool();
+
+    size_t threadCount() const { return workers.size(); }
 
     template<class F, class... Args>
     auto enqueue(F&& f, Args&&... args) 

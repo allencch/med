@@ -212,6 +212,16 @@
            <item>
             <layout class="QHBoxLayout" name="horizontalLayout_4">
              <item>
+              <widget class="QPushButton" name="scanEdit">
+               <property name="toolTip">
+                <string>Edit the selected address in Memory Editor</string>
+               </property>
+               <property name="text">
+                <string>Edit</string>
+               </property>
+              </widget>
+             </item>
+             <item>
               <widget class="QPushButton" name="scanAdd">
                <property name="toolTip">
                 <string>Add the selected address to Store</string>
