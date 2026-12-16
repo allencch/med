@@ -64,7 +64,8 @@ private:
         std::atomic<bool>& scanning_;
     };
 
-    void scanMap(const AddressPair& map, const ScanParams& params, std::vector<ScanResult>& results, std::mutex& resultMutex);
+    void scanMap(const AddressPair& map, const ScanParams& params, std::vector<ScanResult>& results,
+                 std::mutex& resultMutex, std::vector<std::future<void>>& futures);
     std::vector<ScanResult> filterSnapshot(const ScanParams& params);
 
     pid_t pid_;

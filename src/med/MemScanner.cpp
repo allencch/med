@@ -29,10 +29,8 @@ std::vector<ScanResult> MemScanner::scan(const ScanParams& params) {
     std::mutex resultMutex;
     std::vector<std::future<void>> futures;
 
-    for (size_t i = 0; i < maps.size(); ++i) {
-        futures.emplace_back(threadPool_.enqueue([this, map = maps[i], &params, &results, &resultMutex] {
-            scanMap(map, params, results, resultMutex);
-        }));
+    for (const auto& map : maps.getMaps()) {
+        scanMap(map, params, results, resultMutex, futures);
     }
 
     for (auto& f : futures) {
@@ -71,16 +69,21 @@ std::vector<ScanResult> MemScanner::filter(const std::vector<ScanResult>& list, 
     std::mutex resultMutex;
     std::vector<std::future<void>> futures;
 
-    const size_t CHUNK_SIZE = 1000;
+    size_t typeSize = (params.type == ScanType::Custom) ? params.customScan.getFirstSize() : MedUtil::scanTypeToSize(params.type);
+    if (typeSize == 0) typeSize = 1;
+    size_t totalSize = (params.type == ScanType::Custom) ? params.customScan.getSize() :
+                       (params.operands.count() > 0 ? params.operands.getTotalSize() : typeSize);
+    if (totalSize == 0) return {};
+
+    // Split the list into enough chunks to keep every worker thread busy,
+    // while keeping each chunk at most 1000 entries to limit lock contention.
+    size_t targetTasks = std::max<size_t>(1, threadPool_.threadCount()) * 4;
+    size_t CHUNK_SIZE = std::max<size_t>(1, std::min<size_t>(1000,
+        (list.size() + targetTasks - 1) / targetTasks));
+
     for (size_t i = 0; i < list.size(); i += CHUNK_SIZE) {
         size_t end = std::min(i + CHUNK_SIZE, list.size());
-        futures.emplace_back(threadPool_.enqueue([this, &list, i, end, &params, &newResults, &resultMutex] {
-            size_t typeSize = (params.type == ScanType::Custom) ? params.customScan.getFirstSize() : MedUtil::scanTypeToSize(params.type);
-            if (typeSize == 0) typeSize = 1;
-            size_t totalSize = (params.type == ScanType::Custom) ? params.customScan.getSize() : 
-                               (params.operands.count() > 0 ? params.operands.getTotalSize() : typeSize);
-            if (totalSize == 0) return;
-
+        futures.emplace_back(threadPool_.enqueue([this, &list, i, end, &params, &newResults, &resultMutex, typeSize, totalSize] {
             std::vector<ScanResult> localResults;
 
             for (size_t j = i; j < end; ++j) {
@@ -149,26 +152,27 @@ void MemScanner::saveSnapshotInternal() {
     std::vector<std::future<void>> futures;
     const size_t CHUNK_SIZE = 1024 * 1024; // 1MB chunks for snapshot
 
-    for (size_t i = 0; i < maps.size(); ++i) {
-        futures.emplace_back(threadPool_.enqueue([this, map = maps[i], &snapshotMutex, CHUNK_SIZE] {
-            std::vector<SnapshotBlock> localBlocks;
-            for (Address addr = map.first; addr < map.second; addr += CHUNK_SIZE) {
-                size_t currentReadSize = std::min(CHUNK_SIZE, (size_t)(map.second - addr));
+    for (const auto& map : maps.getMaps()) {
+        for (Address addr = map.first; addr < map.second; addr += CHUNK_SIZE) {
+            size_t currentReadSize = std::min(CHUNK_SIZE, (size_t)(map.second - addr));
+            futures.emplace_back(threadPool_.enqueue([this, addr, currentReadSize, &snapshotMutex] {
                 try {
                     SizedBytes data = memio_.read(addr, currentReadSize);
-                    localBlocks.push_back({addr, data});
+                    std::lock_guard<std::mutex> lock(snapshotMutex);
+                    snapshotBlocks_.push_back({addr, data});
                 } catch (...) {}
-            }
-            if (!localBlocks.empty()) {
-                std::lock_guard<std::mutex> lock(snapshotMutex);
-                snapshotBlocks_.insert(snapshotBlocks_.end(), localBlocks.begin(), localBlocks.end());
-            }
-        }));
+            }));
+        }
     }
 
     for (auto& f : futures) {
         f.get();
     }
+
+    std::sort(snapshotBlocks_.begin(), snapshotBlocks_.end(),
+              [](const SnapshotBlock& a, const SnapshotBlock& b) {
+                  return a.address < b.address;
+              });
 }
 
 std::vector<ScanResult> MemScanner::filterSnapshot(const ScanParams& params) {
@@ -177,47 +181,60 @@ std::vector<ScanResult> MemScanner::filterSnapshot(const ScanParams& params) {
     std::vector<std::future<void>> futures;
 
     size_t typeSize = MedUtil::scanTypeToSize(params.type);
+    if (typeSize == 0) typeSize = 1;
+    const size_t CHUNK_SIZE = 64 * 1024; // offsets per parallel task
 
-    for (size_t i = 0; i < snapshotBlocks_.size(); ++i) {
-        futures.emplace_back(threadPool_.enqueue([this, i, &params, &results, &resultMutex, typeSize] {
-            const auto& block = snapshotBlocks_[i];
-            try {
-                SizedBytes currentData = memio_.read(block.address, block.data.getSize());
-                const Byte* oldPtr = block.data.getBytes();
-                const Byte* newPtr = currentData.getBytes();
+    for (const auto& block : snapshotBlocks_) {
+        size_t blockSize = block.data.getSize();
+        if (blockSize < typeSize) continue;
+        size_t offsetCount = blockSize - typeSize + 1;
 
-                std::vector<ScanResult> localResults;
+        for (size_t startOffset = 0; startOffset < offsetCount; startOffset += CHUNK_SIZE) {
+            size_t endOffset = std::min(startOffset + CHUNK_SIZE, offsetCount);
+            futures.emplace_back(threadPool_.enqueue(
+                [this, block, startOffset, endOffset, typeSize, &params, &results, &resultMutex] {
+                    size_t count = endOffset - startOffset;
+                    try {
+                        // Include typeSize - 1 extra bytes so matches spanning the
+                        // sub-chunk boundary are still compared correctly.
+                        SizedBytes currentData = memio_.read(block.address + startOffset, count + typeSize - 1);
+                        const Byte* oldPtr = block.data.getBytes() + startOffset;
+                        const Byte* newPtr = currentData.getBytes();
 
-                for (size_t offset = 0; offset <= block.data.getSize() - typeSize; ++offset) {
-                    Address currentAddr = block.address + offset;
+                        std::vector<ScanResult> localResults;
 
-                    // Fast scan check
-                    if (params.fastScan && (currentAddr % typeSize != 0)) continue;
+                        for (size_t k = 0; k < count; ++k) {
+                            size_t offset = startOffset + k;
+                            Address currentAddr = block.address + offset;
 
-                    // Last digits check
-                    if (!params.lastDigits.empty()) {
-                        bool match = false;
-                        for (int digit : params.lastDigits) {
-                            if (currentAddr % 16 == (Address)digit) {
-                                match = true;
-                                break;
+                            // Fast scan check
+                            if (params.fastScan && (currentAddr % typeSize != 0)) continue;
+
+                            // Last digits check
+                            if (!params.lastDigits.empty()) {
+                                bool match = false;
+                                for (int digit : params.lastDigits) {
+                                    if (currentAddr % 16 == (Address)digit) {
+                                        match = true;
+                                        break;
+                                    }
+                                }
+                                if (!match) continue;
+                            }
+
+                            if (MemOperator::compare(newPtr + k, oldPtr + k, params.type, params.op)) {
+                                SizedBytes newData(newPtr + k, typeSize);
+                                localResults.push_back({currentAddr, params.type, newData, newData});
                             }
                         }
-                        if (!match) continue;
-                    }
 
-                    if (MemOperator::compare(newPtr + offset, oldPtr + offset, params.type, params.op)) {
-                        SizedBytes newData(newPtr + offset, typeSize);
-                        localResults.push_back({currentAddr, params.type, newData, newData});
-                    }
-                }
-
-                if (!localResults.empty()) {
-                    std::lock_guard<std::mutex> lock(resultMutex);
-                    results.insert(results.end(), localResults.begin(), localResults.end());
-                }
-            } catch (...) {}
-        }));
+                        if (!localResults.empty()) {
+                            std::lock_guard<std::mutex> lock(resultMutex);
+                            results.insert(results.end(), localResults.begin(), localResults.end());
+                        }
+                    } catch (...) {}
+                }));
+        }
     }
 
     for (auto& f : futures) {
@@ -243,7 +260,8 @@ void MemScanner::setIncludeFileBackedInScope(bool enabled) {
     includeFileBackedInScope_ = enabled;
 }
 
-void MemScanner::scanMap(const AddressPair& map, const ScanParams& params, std::vector<ScanResult>& results, std::mutex& resultMutex) {
+void MemScanner::scanMap(const AddressPair& map, const ScanParams& params, std::vector<ScanResult>& results,
+                         std::mutex& resultMutex, std::vector<std::future<void>>& futures) {
     const size_t CHUNK_SIZE = 256 * 1024; // 256KB chunks for better throughput
     size_t typeSize = (params.type == ScanType::Custom) ? params.customScan.getFirstSize() : MedUtil::scanTypeToSize(params.type);
     if (typeSize == 0) typeSize = 1;
@@ -255,54 +273,57 @@ void MemScanner::scanMap(const AddressPair& map, const ScanParams& params, std::
         // To handle cross-boundary matches, we need to read slightly more than CHUNK_SIZE
         // if there's more data in the map.
         size_t readSize = currentChunkSize;
-        if (addr + readSize + totalSize - 1 <= map.second) {
+        if (currentChunkSize + totalSize - 1 <= (size_t)(map.second - addr)) {
             readSize += totalSize - 1;
         }
 
-        try {
-            SizedBytes page = memio_.read(addr, readSize);
-            const Byte* pageData = page.getBytes();
-            size_t limit = page.getSize() >= totalSize ? page.getSize() - totalSize : 0;
+        futures.emplace_back(threadPool_.enqueue(
+            [this, addr, readSize, typeSize, totalSize, &params, &results, &resultMutex] {
+                try {
+                    SizedBytes page = memio_.read(addr, readSize);
+                    if (page.getSize() < totalSize) return;
+                    const Byte* pageData = page.getBytes();
+                    size_t limit = page.getSize() - totalSize;
 
-            std::vector<ScanResult> localResults;
+                    std::vector<ScanResult> localResults;
 
-            for (size_t offset = 0; offset <= limit; ++offset) {
-                Address currentAddr = addr + offset;
+                    for (size_t offset = 0; offset <= limit; ++offset) {
+                        Address currentAddr = addr + offset;
 
-                // Fast scan check
-                if (params.fastScan && (currentAddr % typeSize != 0)) continue;
+                        // Fast scan check
+                        if (params.fastScan && (currentAddr % typeSize != 0)) continue;
 
-                // Last digits check
-                if (!params.lastDigits.empty()) {
-                    bool matchDigit = false;
-                    for (int digit : params.lastDigits) {
-                        if (currentAddr % 16 == (Address)digit) {
-                            matchDigit = true;
-                            break;
+                        // Last digits check
+                        if (!params.lastDigits.empty()) {
+                            bool matchDigit = false;
+                            for (int digit : params.lastDigits) {
+                                if (currentAddr % 16 == (Address)digit) {
+                                    matchDigit = true;
+                                    break;
+                                }
+                            }
+                            if (!matchDigit) continue;
+                        }
+
+                        bool match = false;
+                        if (params.type == ScanType::Custom) {
+                            match = params.customScan.match(pageData + offset);
+                        } else {
+                            match = MemOperator::compare(pageData + offset, params.type, params.operands, params.op);
+                        }
+
+                        if (match) {
+                            SizedBytes data(pageData + offset, totalSize);
+                            localResults.push_back({currentAddr, params.type, data, data});
                         }
                     }
-                    if (!matchDigit) continue;
-                }
 
-                bool match = false;
-                if (params.type == ScanType::Custom) {
-                    match = params.customScan.match(pageData + offset);
-                } else {
-                    match = MemOperator::compare(pageData + offset, params.type, params.operands, params.op);
+                    if (!localResults.empty()) {
+                        std::lock_guard<std::mutex> lock(resultMutex);
+                        results.insert(results.end(), localResults.begin(), localResults.end());
+                    }
+                } catch (...) {
                 }
-
-                if (match) {
-                    SizedBytes data(pageData + offset, totalSize);
-                    localResults.push_back({currentAddr, params.type, data, data});
-                }
-            }
-
-            if (!localResults.empty()) {
-                std::lock_guard<std::mutex> lock(resultMutex);
-                results.insert(results.end(), localResults.begin(), localResults.end());
-            }
-        } catch (...) {
-            continue;
-        }
+            }));
     }
 }

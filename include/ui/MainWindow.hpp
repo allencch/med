@@ -35,6 +35,7 @@ private slots:
     void onProcessSelected(pid_t pid, const QString& name);
     void onScanClicked();
     void onFilterClicked();
+    void onEditScanAddressClicked();
     void onAddToStoreClicked();
     void onAddAllToStoreClicked();
     void onScanClearClicked();
