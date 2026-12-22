@@ -9,9 +9,14 @@
 #include <functional>
 #include <future>
 
+inline bool& use_max_threads() {
+    static bool value = false;
+    return value;
+}
+
 inline size_t default_thread_count() {
-    size_t count = std::thread::hardware_concurrency();
-    return count > 0 ? count : 1;
+    const size_t hw = std::thread::hardware_concurrency();
+    return hw ? (use_max_threads() ? hw : std::min(hw, size_t{4})) : size_t{1};
 }
 
 class ThreadPool {

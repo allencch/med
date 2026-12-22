@@ -12,6 +12,7 @@
 #include <QCheckBox>
 #include <QFileDialog>
 #include <QActionGroup>
+#include <QMenu>
 
 #include "ui/MainWindow.hpp"
 #include "ui/ComboBoxDelegate.hpp"
@@ -109,8 +110,6 @@ void MainWindow::setupUi() {
     if (scanButton_) connect(scanButton_, &QPushButton::clicked, this, &MainWindow::onScanClicked);
     if (filterButton_) connect(filterButton_, &QPushButton::clicked, this, &MainWindow::onFilterClicked);
     if (processButton) connect(processButton, &QPushButton::clicked, this, &MainWindow::onSelectProcessClicked);
-    QPushButton* scanEditButton = findChild<QPushButton*>("scanEdit");
-    if (scanEditButton) connect(scanEditButton, &QPushButton::clicked, this, &MainWindow::onEditScanAddressClicked);
     if (scanAddButton) connect(scanAddButton, &QPushButton::clicked, this, &MainWindow::onAddToStoreClicked);
     if (scanAddAllButton) connect(scanAddAllButton, &QPushButton::clicked, this, &MainWindow::onAddAllToStoreClicked);
     if (scanClearButton) connect(scanClearButton, &QPushButton::clicked, this, &MainWindow::onScanClearClicked);
@@ -131,6 +130,9 @@ void MainWindow::setupUi() {
     if (scanTreeView_) {
         scanTreeView_->setModel(scanModel_);
         scanTreeView_->setItemDelegateForColumn(1, new ComboBoxDelegate(this));
+        scanTreeView_->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(scanTreeView_, &QTreeView::customContextMenuRequested,
+            this, &MainWindow::onScanTreeViewContextMenuRequested);
         connect(scanTreeView_, &QTreeView::doubleClicked, this, &MainWindow::onScanTreeViewDoubleClicked);
         connect(scanModel_, &QStandardItemModel::dataChanged, this, &MainWindow::onScanDataChanged);
         connect(scanTreeView_, &QTreeView::clicked, this, [this](const QModelIndex& index) {
@@ -502,10 +504,6 @@ void MainWindow::onEditScanAddressClicked() {
     if (memEditor_) {
         memEditor_->setCursorAddress(addr);
         memEditor_->show();
-        memEditor_->raise();
-        memEditor_->activateWindow();
-        auto geo = geometry();
-        memEditor_->move(geo.center() - memEditor_->rect().center());
     }
 }
 
@@ -525,6 +523,24 @@ void MainWindow::onAddAllToStoreClicked() {
                               Q_ARG(std::vector<WatchedAddress>, watchedAddresses_));
 }
 
+
+void MainWindow::onScanTreeViewContextMenuRequested(const QPoint& pos) {
+    if (!scanTreeView_ || !scanTreeView_->selectionModel()) return;
+    QModelIndex index = scanTreeView_->indexAt(pos);
+    if (!index.isValid()) return;
+    
+    // Right clicking an unselected row should act on that row
+    if (!scanTreeView_->selectionModel()->isSelected(index)) {
+        scanTreeView_->selectionModel()->select(
+            index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        scanTreeView_->setCurrentIndex(index);
+    }
+    QMenu menu(scanTreeView_);
+    QAction* editAction = menu.addAction("Edit in Memory Editor");
+    if (menu.exec(scanTreeView_->viewport()->mapToGlobal(pos)) == editAction) {
+        onEditScanAddressClicked();
+    }
+}
 
 void MainWindow::onScanTreeViewDoubleClicked(const QModelIndex& index) {
 }

@@ -40,6 +40,7 @@ private slots:
     void onAddAllToStoreClicked();
     void onScanClearClicked();
     
+    void onScanTreeViewContextMenuRequested(const QPoint& pos);
     void onScanTreeViewDoubleClicked(const QModelIndex& index);
     void onScanDataChanged(const QModelIndex& topLeft, const QModelIndex& bottomRight);
     void onStoreTreeViewDoubleClicked(const QModelIndex& index);
