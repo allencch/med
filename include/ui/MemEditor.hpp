@@ -20,6 +20,7 @@ public:
     ~MemEditor();
 
     void setBaseAddress(Address addr);
+    void setCursorAddress(Address addr);
     void refresh();
 
 protected:
@@ -58,6 +59,8 @@ private:
     size_t rawMemorySize_ = 0;
     int lastCursorPos_ = -1;
     bool isInsideCursorPositionChanged_ = false;
+    Address pendingCursorAddress_ = 0;
+    bool hasPendingCursor_ = false;
 
     static std::string memoryToHex(const Byte* memory, size_t size);
     static std::string memoryToString(const Byte* memory, size_t size, EncodingType encoding = EncodingType::Default);

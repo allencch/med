@@ -76,6 +76,12 @@ void MemEditor::setBaseAddress(Address addr) {
     refresh();
 }
 
+void MemEditor::setCursorAddress(Address addr) {
+    pendingCursorAddress_ = addr;
+    hasPendingCursor_ = true;
+    setBaseAddress(addr);
+}
+
 void MemEditor::refresh() {
     if (baseAddress_ == 0 || mainWindow_->getPid() == 0) return;
 
@@ -217,13 +223,25 @@ void MemEditor::onMemoryReady(Address addr, const SizedBytes& data) {
     memHex_ = memoryToHex(data.getBytes(), data.getSize());
     if (memArea_) {
         memArea_->setPlainText(QString::fromStdString(memHex_));
-        if (lastCursorPos_ != -1) {
-            QTextCursor cursor = memArea_->textCursor();
+        int cursorPos = -1;
+        if (hasPendingCursor_) {
+            Address offset = pendingCursorAddress_ - baseAddress_;
+            if (pendingCursorAddress_ >= baseAddress_ && offset < data.getSize()) {
+                cursorPos = (int)((offset / 16) * 49 + (offset % 16) * 3);
+            }
+            hasPendingCursor_ = false;
+            lastCursorPos_ = -1;
+        } else if (lastCursorPos_ != -1) {
             if (lastCursorPos_ < (int)memHex_.size()) {
-                cursor.setPosition(lastCursorPos_);
-                memArea_->setTextCursor(cursor);
+                cursorPos = lastCursorPos_;
             }
             lastCursorPos_ = -1;
+        }
+        if (cursorPos != -1) {
+            QTextCursor cursor = memArea_->textCursor();
+            cursor.setPosition(cursorPos);
+            memArea_->setTextCursor(cursor);
+            memArea_->ensureCursorVisible();
         }
     }
     if (textArea_) textArea_->setPlainText(QString::fromStdString(memoryToString(data.getBytes(), data.getSize(), mainWindow_->getEncoding())));

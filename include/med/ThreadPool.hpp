@@ -9,14 +9,22 @@
 #include <functional>
 #include <future>
 
+inline bool& use_max_threads() {
+    static bool value = false;
+    return value;
+}
+
 inline size_t default_thread_count() {
-    return std::min(std::thread::hardware_concurrency(), 4u); // max to 4
+    const size_t hw = std::thread::hardware_concurrency();
+    return hw ? (use_max_threads() ? hw : std::min(hw, size_t{4})) : size_t{1};
 }
 
 class ThreadPool {
 public:
     explicit ThreadPool(size_t threads = default_thread_count());
     ~ThreadPool();
+
+    size_t threadCount() const { return workers.size(); }
 
     template<class F, class... Args>
     auto enqueue(F&& f, Args&&... args) 
