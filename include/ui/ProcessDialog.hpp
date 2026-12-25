@@ -6,6 +6,9 @@
 #include <vector>
 #include "med/Process.hpp"
 
+class QLineEdit;
+class QShowEvent;
+
 class ProcessDialog : public QDialog {
     Q_OBJECT
 
@@ -14,6 +17,7 @@ public:
     void setProcessList(const std::vector<Process>& processes);
 
 protected:
+    void showEvent(QShowEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 signals:
@@ -23,7 +27,10 @@ private slots:
     void onDoubleClicked(QTreeWidgetItem* item, int column);
 
 private:
-    QTreeWidget* treeWidget_;
+    void applyFilter();
+
+    QLineEdit* filterEdit_ = nullptr;
+    QTreeWidget* treeWidget_ = nullptr;
 };
 
 #endif
